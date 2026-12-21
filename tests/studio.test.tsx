@@ -332,6 +332,11 @@ it("параллельные чаты, отмена только выбранн�
     await screen.findByText("Стоп");
   };
   await submit("A");
+  const field=screen.getByRole("textbox") as HTMLTextAreaElement;
+  expect(field.disabled).toBe(false);
+  fireEvent.change(field,{target:{value:"следующий запрос A"}});
+  fireEvent.keyDown(field,{key:"Enter"});
+  expect(invoke.mock.calls.filter(([, {d}])=>d.op==="send")).toHaveLength(1);
   await submit("B");
   expect(pending.size).toBe(2);
   click("Стоп");
@@ -348,7 +353,7 @@ it("параллельные чаты, отмена только выбранн�
   expect(screen.queryByText("Ответ A")).toBeNull();
   click("Книга A");
   await screen.findByText("Ответ A");
-  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("следующий запрос A");
 });
 it("размер окна сохраняет место внутри сообщения и привязку к концу", async () => {
   render(<Studio />);
@@ -637,4 +642,37 @@ it("показывает исходник для пометок и требуе�
  fireEvent.click(await screen.findByTitle("Вернуть удалённую страницу"));
  click("Восстановить");
  await waitFor(()=>expect(invoke.mock.calls.some(([, {d}])=>d.op==="restore_page"&&d.updated===2)).toBe(true));
+});
+it("ошибка предыдущего запроса не заменяет новый текст и снимок",async()=>{
+ await openQueue();
+ const impl=invoke.getMockImplementation()!;
+ let reject!:Function;
+ invoke.mockImplementation(async(call,{d})=>d.op==="send"?new Promise((_,r)=>{reject=r}):impl(call,{d}));
+ const input=screen.getByRole("textbox") as HTMLTextAreaElement;
+ fireEvent.change(input,{target:{value:"Запрос"}});
+ fireEvent.click(screen.getByTitle("Отправить"));
+ fireEvent.change(input,{target:{value:"Новая версия"}});
+ fireEvent.paste(input,{clipboardData:{files:[new File(["data"],"clip.png",{type:"image/png"})]}});
+ await screen.findByTitle("Убрать снимок 1");
+ reject("Ошибка теста");
+ await screen.findByText("Ошибка теста");
+ expect(input.value).toBe("Новая версия");
+ expect(screen.getByTitle("Убрать снимок 1")).toBeTruthy();
+});
+it("предложение блокирует авто до выбора без запуска генерации",async()=>{
+ await openQueue();
+ const impl=invoke.getMockImplementation()!;
+ invoke.mockImplementation(async(call,{d})=>{
+ const b=await impl(call,{d:{op:"get"}});
+ if(d.op==="send")return {...b,proposal:["a","b","c","new"],updated:2};
+ if(d.op==="accept_plan")return {...b,plan:["a","b","c","new"],updated:3};
+ return impl(call,{d});
+ });
+ fireEvent.change(screen.getByRole("textbox"),{target:{value:"Новый план"}});
+ fireEvent.click(screen.getByTitle("Отправить"));
+ await screen.findByText("Принять план");
+ expect(screen.queryByText(/Авто/)).toBeNull();
+ click("Принять план");
+ await screen.findByText("Авто · 1 стр.");
+ expect(invoke.mock.calls.some(([, {d}])=>d.op==="approve")).toBe(false);
 });

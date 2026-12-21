@@ -94,7 +94,7 @@ export function Chat({
     const files = Array.from(e.clipboardData.files).filter((f) =>
       /^image\/(png|jpeg|webp)$/.test(f.type),
     );
-    if (!files.length || busy || reading) return;
+    if (!files.length || reading) return;
     e.preventDefault();
     if (files.length + limit > 10) return notify("До 10 вложений за раз.");
     if (files.some((f) => f.size > 20 * 1024 * 1024))
@@ -121,7 +121,7 @@ export function Chat({
     }
   }
   const drop = useRef(add);
-  drop.current = busy || reading ? () => {} : add;
+  drop.current = reading ? () => {} : add;
   useEffect(() => {
     const un = win.onDragDropEvent(({ payload: p }) => {
       if (p.type === "leave") {
@@ -152,7 +152,7 @@ export function Chat({
   const lastRequest = useRef(pending);
   useLayoutEffect(() => {
     const prior = lastRequest.current;
-    if (prior && !pending && error) {
+    if (prior && !pending && error && !msg && !limit && !reading) {
       draft(String(prior.text ?? ""));
       if (!b?.messages.some((m) => m.request === prior.token)) {
         attach((prior.paths as string[]) ?? []);
@@ -160,7 +160,7 @@ export function Chat({
       }
     }
     lastRequest.current = pending;
-  }, [pending, error, b]);
+  }, [pending, error, b, msg, limit, reading]);
   const send = async (op = "send") => {
     if (busy || reading || (op === "send" && !msg.trim() && !limit)) return;
     const named = /как (?:в|у)|в стиле|стилистик/iu.test(msg)
@@ -286,7 +286,7 @@ export function Chat({
               ) : (
                 m.text
               )}
-              {k === b.messages.length - 1 && !busy && !edit && (
+              {k === b.messages.length - 1 && !busy && !edit && !b.proposal && (
                 <div className="actions">
                   {!progress && (b.stage !== "idea" || hasIdea) && (
                     <button
@@ -330,7 +330,7 @@ export function Chat({
         {retry && (
           <div className="actions">
             <button
-              disabled={!!limit}
+              disabled={!!limit || !!msg}
               onClick={() => {
                 draft(latest.text);
                 input.current?.focus();
@@ -373,6 +373,26 @@ export function Chat({
           <div role="alert" className="reply chatError">
             <h4>Ответ Codex CLI</h4>
             <div>{error}</div>
+          </div>
+        )}
+        {b?.proposal && !busy && (
+          <div className="reply">
+            <p>
+              Заменить план со страницы {b.pages.length + 1}? Готовые рисунки
+              сохранятся.
+            </p>
+            <div className="actions">
+              <button
+                className="primary"
+                onClick={() => run("accept_plan", { updated: b.updated })}
+              >
+                <Check />
+                Принять план
+              </button>
+              <button onClick={() => run("keep_plan", { updated: b.updated })}>
+                Оставить прежний
+              </button>
+            </div>
           </div>
         )}
       </article>
@@ -424,7 +444,7 @@ export function Chat({
             {paths.map((p) => (
               <button
                 className="chip"
-                disabled={!!busy}
+                disabled={reading}
                 key={p}
                 onClick={() => attach(paths.filter((x) => x !== p))}
               >
@@ -437,19 +457,21 @@ export function Chat({
           <textarea
             autoComplete="off"
             spellCheck={!b?.private}
-            disabled={!!busy}
             value={msg}
             ref={input}
             placeholder={
-              edit
-                ? "Что изменить?"
-                : b?.messages.length
-                  ? "Напишите сообщение…"
-                  : "Опишите идею комикса…"
+              busy
+                ? "Черновик следующего сообщения…"
+                : edit
+                  ? "Что изменить?"
+                  : b?.messages.length
+                    ? "Напишите сообщение…"
+                    : "Опишите идею комикса…"
             }
             onChange={(e) => draft(e.target.value)}
             onKeyDown={(e) => {
               if (
+                !busy &&
                 e.key === "Enter" &&
                 !e.shiftKey &&
                 !e.nativeEvent.isComposing
@@ -461,7 +483,7 @@ export function Chat({
           />
           <div className="tools">
             <button
-              disabled={!!busy}
+              disabled={reading}
               title="Прикрепить файлы · до 10, PNG, JPG, WebP, TXT, MD"
               onClick={async () => add(await api<string[]>("pick"))}
             >

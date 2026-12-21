@@ -139,8 +139,8 @@ pub fn append(data: &mut Value, v: &Value, exact: usize) -> R<String> {
     let extra = &extra[skip..];
     if extra.is_empty() {
         return Err(format!(
-            "Агент повторил старый план. Следующая страница — {}. Исходные страницы сохранены.",
-            start + 1
+            "Агент повторил план. Готово страниц: {done}. Следующая для рисунка — {}. План сохранён.",
+            done + 1
         ));
     }
     if exact > 0 && extra.len() != exact {

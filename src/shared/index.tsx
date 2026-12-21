@@ -37,6 +37,7 @@ export type Book = Card & {
   stage: string;
   generateCover?: boolean;
   plan?: string[];
+  proposal?: string[];
   continuation?: boolean;
   focus?: number;
   messages: {

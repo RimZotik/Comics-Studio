@@ -6,6 +6,7 @@ mod export;
 mod jobs;
 mod pages;
 mod storage;
+mod story;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -55,6 +56,7 @@ fn process(d: Value) -> R<Value> {
     let mut b = Book::open(id)?;
     match op {
         "get" => Ok(b.data),
+        "accept_plan" | "keep_plan" => story::decide(&mut b, &d),
         "remove_page" | "restore_page" => pages::change(&mut b, &d),
         "seen" => activity::seen(&b, d["name"].as_str().ok_or("Нет страницы")?),
         "export" => export::save(&b, d["confirmed"] == true),

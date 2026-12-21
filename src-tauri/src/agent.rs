@@ -130,9 +130,9 @@ fn diagnosis(text: &str, failed: bool) -> String {
 
 fn plan_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
-       "required":["action","text","pages","bible"],
+       "required":["action","text","pages","bible","lore"],
        "properties":{"action":{"type":"string","enum":["plan","extend","clarify"]},
-        "text":{"type":"string"},"bible":{"type":"string"},
+        "lore":{"type":"string"},"text":{"type":"string"},"bible":{"type":"string"},
         "pages":{"type":"array","items":{"type":"string"},"maxItems":20}}})
 }
 fn validate_plan(v: &Value) -> R<()> {
@@ -403,20 +403,12 @@ fn context(b: &Book, d: &Value) -> R<(String, Vec<Vec<u8>>)> {
             refs.push(bytes)
         }
     }
-    let history = b.data["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .take(24)
-        .rev()
-        .map(|m| json!([m["role"], m["label"], m["text"]]))
-        .collect::<Vec<_>>();
+    let history = story::history(&b.data);
     let ctx = format!(
         "{}\nИстория: {}\nПлан: {}\nОписание героев: {}\nВложения: {}\nЗапрос: {}",
         include_str!("../resources/director.md"),
         json!(history),
-        b.data["plan"],
+        story::describe(&b.data),
         b.data["bible"],
         notes,
         d["text"]
@@ -441,6 +433,14 @@ fn cover_is_opt_in() {
     );
 }
 pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
+    execute(b, d, signal, run)
+}
+fn execute(
+    b: &mut Book,
+    d: &Value,
+    signal: &jobs::Signal,
+    mut run: impl FnMut(&jobs::Signal, String, Vec<Vec<u8>>, bool, bool) -> R<(String, Option<Vec<u8>>)>,
+) -> R<Value> {
     if let Some(expected) = d["expectedPages"].as_u64() {
         let count = b.data["pages"].as_array().map_or(0, Vec::len);
         let total = b.data["plan"].as_array().map_or(0, Vec::len);
@@ -456,34 +456,75 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
     let count = b.data["pages"].as_array().unwrap().len();
     let text = d["text"].as_str().unwrap_or("");
     let selected = d["index"].as_u64().unwrap_or(0) as usize;
-    let targeted = if d["op"] == "rewrite" && d["strokes"].is_array() {
-        Some((selected, vec![]))
-    } else if d["op"] == "send" && count > 0 {
-        pages::target(text, selected)?
+    let send = d["op"] == "send";
+    let proposal = b.data["proposal"].is_array();
+    let total = story::len(&b.data["plan"]);
+    let planned = if proposal {
+        story::len(&b.data["proposal"])
+    } else {
+        total
+    };
+    let explicit = if send && (planned > 0 || count > 0) {
+        story::page(text)?
     } else {
         None
     };
-    let total = b.data["plan"].as_array().map_or(0, Vec::len);
-    let next = continuation::next_page(text, count);
-    let extension = if d["op"] == "send" && count > 0 && targeted.is_none() {
-        if next {
-            Some(if total > count { 0 } else { 1 })
-        } else {
+    let edit =
+        story::editing(text) && !story::discussion(text) && !continuation::next_page(text, count);
+    if explicit.is_some_and(|i| i >= planned.max(count)) && edit && !story::replan(text) {
+        return Err(format!("Готово {count}, в плане {planned}. Уточните номер или попросите продолжение со страницы {}.",count+1));
+    }
+    let next = send && (story::next(text) || continuation::next_page(text, count));
+    let revise = explicit
+        .filter(|&ix| ix >= count && ix < planned && (edit || story::slide_note(text)) && !next);
+    let redraw = explicit.filter(|&ix| ix < count && edit && !story::discussion(text));
+    let targeted = if d["op"] == "rewrite" && d["strokes"].is_array() {
+        Some((selected, vec![]))
+    } else if send && count > 0 && revise.is_none() && !next && !story::discussion(text) {
+        pages::target(text, explicit.unwrap_or(selected))?
+            .map(|(i, ids)| (explicit.unwrap_or(i), ids))
+    } else {
+        None
+    };
+    let replan = send
+        && (story::replan(text) || story::new_story(text))
+        && (planned > 0 || story::len(&b.data["removed"]) > 0)
+        && revise.is_none()
+        && redraw.is_none();
+    let direct = next && total > count && (count > 0 || b.data["stage"] != "idea");
+    let extension = if send && targeted.is_none() && revise.is_none() && redraw.is_none() && !direct
+    {
+        if next && (count > 0 || story::len(&b.data["removed"]) > 0) {
+            Some(1)
+        } else if replan {
+            Some(continuation::request(text).unwrap_or(0))
+        } else if count > 0 {
             continuation::request(text)
+        } else {
+            None
         }
     } else {
         None
     };
+    let replace = replan
+        || proposal
+        || (total > count
+            && extension.is_some()
+            && !text.to_lowercase().contains("ещё")
+            && !text.to_lowercase().contains("еще"));
+    if proposal && (direct || d["op"] == "approve" || d["op"] == "page") {
+        return Err("Сначала выберите новый или прежний план.".into());
+    }
     if extension == Some(0)
         && total > count
-        && (next
-            || matches!(
-                text.trim()
-                    .trim_end_matches(['.', '!'])
-                    .to_lowercase()
-                    .as_str(),
-                "продолжи" | "продолжай" | "дальше" | "продолжить" | "рисуй дальше"
-            ))
+        && !proposal
+        && matches!(
+            text.trim()
+                .trim_end_matches(['.', '!'])
+                .to_lowercase()
+                .as_str(),
+            "продолжи" | "продолжай" | "дальше" | "продолжить"
+        )
     {
         b.data["stage"] = json!("pages");
         b.message(
@@ -497,8 +538,11 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
         );
         return b.commit();
     }
-    if extension.is_some() || d["op"] == "approve" {
+    if extension.is_some() || direct || d["op"] == "approve" {
         payload["index"] = json!(count.saturating_sub(1));
+    }
+    if let Some(i) = redraw {
+        payload["index"] = json!(i);
     }
     if let Some((i, _)) = &targeted {
         payload["index"] = json!(i);
@@ -528,7 +572,10 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
     let op = d["op"].as_str().unwrap_or("");
     let approve = op == "approve";
     let action = match op {
-        _ if patch.is_some() => "rewrite",
+        _ if patch.is_some() || redraw.is_some() => "rewrite",
+        _ if direct => "page",
+        _ if revise.is_some() => "plan",
+        "send" if story::lore_change(text) && stage == "plan" => "edit",
         _ if extension.is_some() => "edit",
         "cover" => "cover",
         "page" => "page",
@@ -576,14 +623,21 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
         let shape = if planning {
             "Верни JSON по схеме. В pages обязательно от 1 до 20 непустых строк, одна полная строка на лист. Не используй объекты или вложенные массивы. Если нужен ответ пользователя или задание невозможно, выбери clarify и объясни в text."
         } else {
-            r#"Верни только JSON без Markdown: {"action":"...","title":"...","text":"...","pages":[],"bible":"...","page":1}. Для plan и extend заполни pages строками страниц."#
+            r#"Верни только JSON без Markdown: {"action":"...","title":"...","text":"...","pages":[],"bible":"...","lore":"","page":1}. Для plan и extend заполни pages строками страниц."#
         };
         let prompt = format!(
             "{ctx}\nТекущая страница {}, готово {count}. {directive}\n{shape}",
             ix + 1
         );
-        let prompt = if extension.is_some() {
-            format!("{prompt}\nУже нарисовано {count} страниц. В плане {total}. Это продолжение, не пересказ. Первая НОВАЯ страница — {}. Верни только новые события после последней страницы, action=extend. Не повторяй старые номера или прежний план. Если количество не задано, добавь одну страницу.", count.max(total)+1)
+        let prompt = if replace && extension.is_some() {
+            format!("{prompt}\nАвтор пересматривает продолжение. Оставь готовые {count} страниц. Пункты после них — отменяемый черновик. Предложи новый вариант с {}. При полной перераскадровке без заданного числа сохрани количество оставшихся пунктов: {}.",count+1,total.saturating_sub(count).max(1))
+        } else {
+            prompt
+        };
+        let prompt = if let Some(i) = revise {
+            format!("{ctx}\nИсправь только пункт раскадровки страницы {}. Верни plan с единственной строкой pages для этой страницы. Сохрани незатронутые кадры. {shape}",i+1)
+        } else if extension.is_some() {
+            format!("{prompt}\nУже нарисовано {count} страниц. В плане {total}. Это продолжение, не пересказ. Первая НОВАЯ страница — {}. Верни только новые события после последней страницы, action=extend. Не повторяй старые номера или прежний план. При обычном продолжении без числа добавь одну страницу. При перераскадровке следуй указанию о количестве оставшихся пунктов.", if replace{count+1}else{count.max(total)+1})
         } else {
             prompt
         };
@@ -598,11 +652,23 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
         if planning || matches!(v["action"].as_str(), Some("plan" | "extend")) {
             validate_plan(&v)?;
         }
+        story::remember(&mut b.data, &v, text);
+        if let Some(ix) = revise {
+            signal.check()?;
+            let line = story::revise(&mut b.data, ix, &v)?;
+            b.message("ai", "Раскадровка", &line, json!([]));
+            return b.commit();
+        }
         if extension.is_some()
-            || (count > 0 && matches!(v["action"].as_str(), Some("extend" | "plan")))
+            || ((count > 0 || proposal) && matches!(v["action"].as_str(), Some("extend" | "plan")))
         {
             signal.check()?;
-            let summary = continuation::append(&mut b.data, &v, extension.unwrap_or(0))?;
+            let summary = story::propose(
+                &mut b.data,
+                &v,
+                extension.unwrap_or(0),
+                replace || (total > count && extension.is_none()),
+            )?;
             b.message("ai", "Продолжение", &summary, json!([]));
             return b.commit();
         }
@@ -612,6 +678,33 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
                 .as_u64()
                 .unwrap_or(ix as u64 + 1)
                 .saturating_sub(1) as usize
+        }
+        if task == "rewrite" {
+            if let Some(i) = explicit {
+                ix = i
+            }
+            if ix >= count {
+                return Err("Страница ещё не нарисована. Уточните номер для правки плана.".into());
+            }
+            if d["index"] != ix {
+                let mut chosen = d.clone();
+                chosen["index"] = json!(ix);
+                (ctx, refs) = context(b, &chosen)?;
+            }
+        }
+        if task == "page" && explicit.is_some_and(|i| i != count) {
+            return Err(format!(
+                "Следующая страница — {}. Для правки укажите «Исправь страницу …».",
+                count + 1
+            ));
+        }
+        if task == "page" && count > 0 && d["index"] != count - 1 {
+            let mut last = d.clone();
+            last["index"] = json!(count - 1);
+            (ctx, refs) = context(b, &last)?;
+        }
+        if task == "page" && proposal {
+            return Err("Сначала подтвердите или отклоните предложенный план.".into());
         }
         instruction = v["text"].as_str().ok_or("Пустой ответ")?.to_owned();
         response = Some(v);
@@ -635,19 +728,24 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
                 "Исправь только указанные участки страницы {}. Никаких номеров или меток.",
                 ix + 1
             )
+        } else if task == "rewrite" {
+            format!("Редактируй готовую страницу {} по её исходному рисунку и текущему запросу. Сохрани остальные детали, не возвращай прежние версии из плана.",ix+1)
         } else if cover {
             format!(
                 "Обложка. Название «{}» напиши точно. Один выразительный мотив.",
                 b.data["title"].as_str().unwrap_or("")
             )
         } else {
-            format!("Страница {}. {}. Нарисуй все кадры этой страницы в одном изображении по раскадровке, раздели их полями. Только заданные русские реплики в облачках с хвостиками к говорящим. Без заголовка, служебных пометок и подписей говорящих.",ix+1,b.data["plan"][ix])
+            format!("Страница {}. {}. Нарисуй все кадры этой страницы в одном изображении по раскадровке, раздели их полями. Только заданные русские реплики в облачках с хвостиками к говорящим. Без заголовка, служебных пометок и подписей говорящих.",ix+1,continuation::page_text(ix+1,b.data["plan"][ix].as_str().unwrap_or("")).split_once('\n').unwrap().1)
         };
-        let prompt=format!("{ctx}\nИспользуй только встроенную image_generation. Сгенерируй один вертикальный PNG 2:3. {what} {instruction}. Во всех кадрах одинаковый дизайн персонажей по эталону. Верни только путь.");
+        let prompt=format!("{ctx}\nИспользуй только встроенную image_generation. Сгенерируй один вертикальный PNG 2:3. {what} {instruction}. Во всех кадрах одинаковый дизайн персонажей по эталону с учётом исправлений. Последние уточнения автора и актуальный лор важнее несовместимых с ними деталей плана и эталона. Верни только путь.");
         let (_, img) = run(signal, prompt, refs, true, false)?;
         let name = format!("{}.png", uid());
         signal.check()?;
         let mut bytes = img.ok_or("Нет изображения")?;
+        if response.is_none() {
+            story::remember(&mut b.data, &Value::Null, text);
+        }
         if let Some((base, areas)) = patch {
             bytes = pages::merge(base, &bytes, &areas)?;
         }
@@ -709,6 +807,88 @@ pub fn handle(b: &mut Book, d: &Value, signal: &jobs::Signal) -> R<Value> {
     b.commit()
 }
 
+#[test]
+fn workflow_with_stub_artist() {
+    init().unwrap();
+    let mut b = Book::create(true).unwrap();
+    let name = format!("{}.png", uid());
+    b.put(&name, b"previous").unwrap();
+    b.data["pages"] = json!(vec![&name; 18]);
+    b.data["stage"] = json!("pages");
+    b.data["plan"] = json!(vec!["old"; 21]);
+    let signal = jobs::Signal::default();
+    let send = |text: &str| json!({"op":"send","index":1,"text":text,"saved":true});
+    execute(
+        &mut b,
+        &send("На 20-м слайде измени погоду"),
+        &signal,
+        |_, prompt, _, image, planning| {
+            assert!(!image && planning && prompt.contains("только пункт раскадровки страницы 20"));
+            Ok((
+                json!({"action":"plan","pages":["снег"],"lore":"На Марсе зима"}).to_string(),
+                None,
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(b.data["plan"][19], "снег");
+    assert_eq!(b.data["plan"][20], "old");
+    execute(
+        &mut b,
+        &send("Новая идея для продолжения, составь новый план"),
+        &signal,
+        |_, prompt, _, image, planning| {
+            assert!(!image && planning && prompt.contains("Первая НОВАЯ страница — 19"));
+            Ok((
+                json!({"action":"extend","pages":["прогулка","закат"]}).to_string(),
+                None,
+            ))
+        },
+    )
+    .unwrap();
+    let mut b = Book::open(b.data["id"].as_str().unwrap()).unwrap();
+    assert_eq!(b.data["plan"][19], "снег");
+    assert_eq!(b.data["proposal"][19], "закат");
+    assert!(execute(
+        &mut b,
+        &send("Нарисуй следующую страницу"),
+        &signal,
+        |_, _, _, _, _| panic!()
+    )
+    .is_err());
+    let confirm = json!({"op":"accept_plan","updated":b.data["updated"]});
+    story::decide(&mut b, &confirm).unwrap();
+    execute(
+        &mut b,
+        &send("Сгенерируй следующую страницу"),
+        &signal,
+        |_, prompt, refs, image, _| {
+            assert!(
+                image
+                    && prompt.contains("Страница 19. прогулка")
+                    && prompt.contains("На Марсе зима")
+            );
+            assert_eq!(refs[0], b"previous");
+            Ok((String::new(), Some(b"next".to_vec())))
+        },
+    )
+    .unwrap();
+    assert_eq!(story::len(&b.data["pages"]), 19);
+    let delete = json!({"op":"remove_page","confirmed":true,"updated":b.data["updated"],"index":18,"name":b.data["pages"][18]});
+    pages::change(&mut b, &delete).unwrap();
+    assert_eq!(b.data["plan"][18], "закат");
+    execute(
+        &mut b,
+        &send("Сгенерируй следующую страницу"),
+        &signal,
+        |_, prompt, _, image, _| {
+            assert!(image && prompt.contains("Страница 19. закат") && !prompt.contains("прогулка"));
+            Ok((String::new(), Some(b"new".to_vec())))
+        },
+    )
+    .unwrap();
+    fs::remove_dir_all(root()).unwrap();
+}
 #[test]
 #[ignore]
 fn live_idea() {
@@ -825,11 +1005,11 @@ fn original_context_includes_all_pages_and_recent_messages() {
     };
     let (ctx, refs) = context(&b, &json!({"op":"approve"})).unwrap();
     assert!(refs.is_empty());
+    assert!(!ctx.contains("old-storyboard"));
     for part in [
         "page-start",
         "page-middle",
         "page-end",
-        "old-storyboard",
         "Первое сообщение — только обобщённая идея",
         "Переход между страницами",
     ] {

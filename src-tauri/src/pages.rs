@@ -52,6 +52,8 @@ pub fn change(b: &mut Book, d: &Value) -> R<Value> {
             .insert(i, last["plan"].clone());
         (i, "восстановлена")
     };
+    data["proposal"] = Value::Null;
+    data["continuation"] = json!(false);
     let n = data["pages"].as_array().unwrap().len();
     data["focus"] = json!(index.min(n.saturating_sub(1)));
     data["stage"] = json!(if data["plan"].as_array().unwrap().is_empty() {

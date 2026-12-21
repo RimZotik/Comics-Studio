@@ -365,7 +365,13 @@ export function Studio() {
       if (selected.current === id || op === "delete") fail(String(e));
       else {
         errors.set(id, String(e));
-        if (op === "send" && states.has(id)) {
+        if (
+          op === "send" &&
+          states.has(id) &&
+          !view.text &&
+          !view.paths?.length &&
+          !view.clips?.length
+        ) {
           view.text = String(extra.text ?? "");
           if (!task.latest) {
             view.paths = extra.paths as string[];
