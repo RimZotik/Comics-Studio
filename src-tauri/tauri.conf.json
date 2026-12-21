@@ -1,0 +1,31 @@
+{
+  "productName": "Comics Studio",
+  "version": "0.1.0",
+  "identifier": "studio.comics.desktop",
+  "build": {
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": "npm run ui",
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Comics Studio",
+        "decorations": false,
+        "width": 1440,
+        "height": 910,
+        "minWidth": 1060,
+        "minHeight": 680
+      }
+    ],
+    "security": {
+      "devCsp": "default-src 'self'; connect-src 'self' ws://127.0.0.1:1420 ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico"]
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name="comics-studio"
+version="0.1.0"
+edition="2021"
+[build-dependencies]
+tauri-build= { version = "2", features = [] }
+[dependencies]
+regex="1"
+tauri= { version = "2", features = [] }
+serde_json="1"
+serde= {version="1",features= ["derive"] }
+uuid= {version="1",features= ["v4"] }
+base64="0.22"
+rfd="0.17"
+image= {version="0.25",default-features=false,features= ["jpeg", "png", "webp"] }
+[features]
+default= ["custom-protocol"]
+custom-protocol= ["tauri/custom-protocol"]
+[profile.dev]
+debug=0

@@ -1,0 +1,30 @@
+{
+  "name": "comics-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test tests/*.test.mjs && vitest run tests/studio.test.tsx",
+    "desktop": "npm run build && cargo run --manifest-path src-tauri/Cargo.toml",
+    "dev": "tauri dev",
+    "ui": "vite src --config vite.dev.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "lucide-react": "latest",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "jsdom": "^27.4.0",
+    "prettier": "^3",
+    "typescript": "^5.9",
+    "vite": "^7",
+    "vitest": "^4.1.12"
+  }
+}
