@@ -43,6 +43,14 @@ function splitPages(text: string) {
   return { pages, notes };
 }
 
+function FrameText({line}:{line:string}) {
+  const pattern=/((?:Камера|Ракурс|Крупность|План камеры|Композиция|Освещение)\s*:[^.!?;\n]+[.!?;]?|«[^»]+»|“[^”]+”|"[^"]+")/giu;
+  return <>{line.split(pattern).map((part,i)=>{
+    if (/^(Камера|Ракурс|Крупность|План камеры|Композиция|Освещение)\s*:/iu.test(part)) return <em className="frameCamera" key={i}>{part}</em>;
+    if (/^(?:«|“|")/.test(part)) return <strong className="frameDialogue" key={i}>{part}</strong>;
+    return part;
+  })}</>;
+}
 export function Storyboard({ text }: { text: string }) {
   const { pages, notes } = splitPages(text);
   if (!pages.length) return <>{text}</>;
@@ -53,7 +61,7 @@ export function Storyboard({ text }: { text: string }) {
           <strong>Страница {number}</strong>
           <ul>
             {frames.map((line, k) => (
-              <li key={k}>{line}</li>
+              <li key={k}><FrameText line={line}/></li>
             ))}
           </ul>
         </div>

@@ -557,16 +557,18 @@ fn execute(
             .map(|r| format!("[{}, {}, {}, {}]", r.0, r.1, r.2, r.3))
             .collect::<Vec<_>>()
             .join(", ");
+        let original_name = b.data["pages"][i].as_str().ok_or("Нет страницы")?;
+        let geometry = pages::stored_sections(&b.data, original_name, &base);
         let guide = if ids.is_empty() {
-            "Второе изображение — эскиз автора поверх оригинала. Следуй форме и расположению красных штрихов вместе с описанием. В результате не оставляй красную разметку."
+            "Второе изображение содержит красные направляющие автора поверх оригинала. Сначала сопоставь их с исходником и объяснением: линии могут обозначать размер, границу, направление, силуэт или смещение. Например увеличенная окружность вокруг мяча задаёт его новый размер и положение, а не красный контур на рисунке. Определи точный смысл каждой пометки, сохрани все незатронутые элементы."
         } else {
             ""
         };
-        ctx.push_str(&format!("\nЛокальная правка страницы {}. Первый образец — исходный лист {}x{}. {guide} Сохрани размер, сетку, поля и композицию. Меняй только области в пикселях [x,y,ширина,высота] от верхнего левого угла: {coords}. Остальное будет взято из оригинала. Верни целый лист.",i+1,base.width(),base.height()));
+        ctx.push_str(&format!("\nЛокальная правка страницы {}. Первый образец — исходный лист {}x{}. {guide} Сохрани размер, сетку, поля и композицию. Меняй только области в пикселях [x,y,ширина,высота] от верхнего левого угла: {coords}. Остальное будет взято из оригинала. Каждый выбранный участок будет отрисован отдельно.",i+1,base.width(),base.height()));
         refs.retain(|v| v != &images[0]);
         images.append(&mut refs);
         refs = images;
-        patch = Some((base, areas));
+        patch = Some((base, areas, geometry, ids.is_empty()));
     }
     let stage = b.data["stage"].as_str().unwrap_or("idea").to_string();
     let op = d["op"].as_str().unwrap_or("");
@@ -739,15 +741,46 @@ fn execute(
             format!("Страница {}. {}. Нарисуй все кадры этой страницы в одном изображении по раскадровке, раздели их полями. Только заданные русские реплики в облачках с хвостиками к говорящим. Без заголовка, служебных пометок и подписей говорящих.",ix+1,continuation::page_text(ix+1,b.data["plan"][ix].as_str().unwrap_or("")).split_once('\n').unwrap().1)
         };
         let prompt=format!("{ctx}\nИспользуй только встроенную image_generation. Сгенерируй один вертикальный PNG 2:3. {what} {instruction}. Во всех кадрах одинаковый дизайн персонажей по эталону с учётом исправлений. Последние уточнения автора и актуальный лор важнее несовместимых с ними деталей плана и эталона. Верни только путь.");
-        let (_, img) = run(signal, prompt, refs, true, false)?;
         let name = format!("{}.png", uid());
+        let bytes = if let Some((mut base, areas, geometry, marked)) = patch {
+            let (interpretation, _) = run(signal, format!("{ctx}\nПроанализируй только текущую локальную правку. Сопоставь исходную страницу с пометками и текстом автора. Объясни для каждой области {coords_hint} цель, геометрию, изменения и элементы, которые необходимо сохранить. Если смысл существенно неоднозначен, верни только УТОЧНИ: и конкретный вопрос. Иначе верни краткие инструкции художнику. Не создавай изображение.", coords_hint=areas.iter().map(|r|format!("{},{},{},{}",r.0,r.1,r.2,r.3)).collect::<Vec<_>>().join("; ")), refs.clone(), false, false)?;
+            if interpretation.trim().is_empty()
+                || interpretation.trim_start().starts_with("УТОЧНИ:")
+            {
+                return Err(format!("Нужно уточнить пометки. {interpretation}"));
+            }
+            let sketch = if marked {
+                Some(image::load_from_memory(&refs[1]).map_err(err)?.to_rgba8())
+            } else {
+                None
+            };
+            let original = base.clone();
+            for area in areas {
+                signal.check()?;
+                let pages::Rect(x, y, w, h) = area;
+                let mut region_refs = vec![pages::crop(&original, area)?];
+                if let Some(sketch) = &sketch {
+                    region_refs.push(pages::crop(sketch, area)?);
+                }
+                region_refs.extend(refs.iter().cloned());
+                let (reply,img)=run(signal,format!("{ctx}\nИнтерпретация редактора: {interpretation}\nТекущий прямоугольник исходника x={x}, y={y}, ширина={w}, высота={h}. Первое вложение — точный исходный кадр; если есть пометки, второе — этот же кадр с красными направляющими. Остальные изображения только контекст. Используй image_generation, верни только изображение этого прямоугольника, без остальных кадров, рамок страницы и красных линий. Сохрани его пропорции {w}:{h}, исходную композицию, стиль, границы, фон, персонажей, текст и детали, не затронутые явным запросом. Измени только элементы, указанные автором. Направляющие задают геометрию и смысл исправления. Верни путь PNG."),region_refs,true,false)?;
+                let rendered = img.ok_or_else(|| format!("Кадр не получен. {reply}"))?;
+                pages::replace_region(&mut base, &rendered, area)?;
+            }
+            pages::remember_sections(&mut b.data, &name, &geometry);
+            pages::encode(&base)?
+        } else {
+            let (_, img) = run(signal, prompt, refs, true, false)?;
+            img.ok_or("Нет изображения")?
+        };
         signal.check()?;
-        let mut bytes = img.ok_or("Нет изображения")?;
         if response.is_none() {
             story::remember(&mut b.data, &Value::Null, text);
         }
-        if let Some((base, areas)) = patch {
-            bytes = pages::merge(base, &bytes, &areas)?;
+        if !cover && b.data["sectionGeometry"][&name].is_null() {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                pages::remember_sections(&mut b.data, &name, &pages::sections(&img.to_rgba8()));
+            }
         }
         b.put(&name, &bytes)?;
         if cover {
@@ -1015,4 +1048,66 @@ fn original_context_includes_all_pages_and_recent_messages() {
     ] {
         assert!(ctx.contains(part));
     }
+}
+
+#[test]
+fn marker_runs_analysis_and_individual_crop() {
+    init().unwrap();
+    let mut b = Book::create(true).unwrap();
+    let original = image::RgbaImage::from_fn(120, 160, |x, y| {
+        if (58..62).contains(&x) || (78..82).contains(&y) {
+            image::Rgba([255; 4])
+        } else {
+            image::Rgba([90, 100, 110, 255])
+        }
+    });
+    let name = format!("{}.png", uid());
+    b.put(&name, &pages::encode(&original).unwrap()).unwrap();
+    b.data["pages"] = json!([name]);
+    b.data["plan"] = json!(["test"]);
+    b.data["stage"] = json!("pages");
+    let mut calls = 0;
+    let d = json!({"op":"rewrite","index":0,"name":name,"text":"Увеличь мяч до окружности","strokes":[[[0.6,0.2],[0.8,0.3]]]});
+    execute(
+        &mut b,
+        &d,
+        &jobs::Signal::default(),
+        |_, prompt, refs, draw, _| {
+            calls += 1;
+            if calls == 1 {
+                assert!(!draw && prompt.contains("Проанализируй"));
+                assert_ne!(refs[0], refs[1]);
+                Ok(("Увеличить мяч по направляющей".into(), None))
+            } else {
+                assert!(draw && prompt.contains("Увеличить мяч по направляющей"));
+                let crop = image::load_from_memory(&refs[0]).unwrap().to_rgba8();
+                assert_eq!(crop.dimensions(), (58, 78));
+                Ok((
+                    String::new(),
+                    Some(
+                        pages::encode(&image::RgbaImage::from_pixel(
+                            58,
+                            78,
+                            image::Rgba([1, 2, 3, 255]),
+                        ))
+                        .unwrap(),
+                    ),
+                ))
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 2);
+    let new = b.data["pages"][0].as_str().unwrap();
+    let edited = image::load_from_memory(&b.read(new).unwrap())
+        .unwrap()
+        .to_rgba8();
+    for (x, y, p) in original.enumerate_pixels() {
+        assert_eq!(p != edited.get_pixel(x, y), x >= 62 && y < 78);
+    }
+    assert_eq!(
+        pages::stored_sections(&b.data, new, &edited),
+        pages::sections(&original)
+    );
+    fs::remove_dir_all(root()).unwrap();
 }

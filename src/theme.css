@@ -696,7 +696,7 @@ footer .wait button {
 .planPage {
   margin: 16px 0;
 }
-.planPage strong {
+.planPage > strong {
   display: block;
   font-size: 15px;
   line-height: 1.4;
@@ -711,6 +711,8 @@ footer .wait button {
   margin: 5px 0;
   line-height: 1.55;
 }
+.planPage .frameCamera { font-size: calc(1em - 1px); font-style: italic; }
+.planPage .frameDialogue { font-weight: 650; color: #555b66; }
 .planPage li::marker {
   color: var(--wine);
 }

@@ -584,6 +584,11 @@ it("страницы без двойной нумерации, кадры спи
   expect([...container.querySelectorAll("strong")].map(x=>x.textContent)).toEqual(["Страница 14","Страница 15"]);
   expect(screen.getAllByRole("listitem").map(x=>x.textContent)).toEqual(["Утро.","Слышен поезд.","Туман","Звонок"]);
 });
+it("формат камеры и диалога в раскадровке",()=>{
+  const {container}=render(<Storyboard text={'Страница 1\n• Герой идёт. Камера: крупный план. Анна говорит Борису: «Привет!»'}/>);
+  expect(container.querySelector(".frameCamera")?.textContent).toBe("Камера: крупный план.");
+  expect(container.querySelector(".frameDialogue")?.textContent).toBe("«Привет!»");
+});
 it("длинное сообщение об ошибке целиком в истории чата",async()=>{
   render(<Studio/>);
   await screen.findByText("Пример");

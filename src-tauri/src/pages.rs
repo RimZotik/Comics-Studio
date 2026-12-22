@@ -237,6 +237,48 @@ pub fn merge(mut base: RgbaImage, render: &[u8], areas: &[Rect]) -> R<Vec<u8>> {
     Ok(buf.into_inner())
 }
 
+pub fn stored_sections(data: &Value, name: &str, img: &RgbaImage) -> Vec<Rect> {
+    let saved = data["sectionGeometry"][name].as_array().and_then(|items| {
+        let rects: Option<Vec<Rect>> = items
+            .iter()
+            .map(|item| {
+                let [x, y, w, h]: [u32; 4] = serde_json::from_value(item.clone()).ok()?;
+                (w > 0
+                    && h > 0
+                    && x.checked_add(w)? <= img.width()
+                    && y.checked_add(h)? <= img.height())
+                .then_some(Rect(x, y, w, h))
+            })
+            .collect();
+        rects.filter(|r| !r.is_empty())
+    });
+    saved.unwrap_or_else(|| sections(img))
+}
+pub fn remember_sections(data: &mut Value, name: &str, rects: &[Rect]) {
+    if !data["sectionGeometry"].is_object() {
+        data["sectionGeometry"] = json!({});
+    }
+    data["sectionGeometry"][name] = json!(rects
+        .iter()
+        .map(|r| [r.0, r.1, r.2, r.3])
+        .collect::<Vec<_>>());
+}
+pub fn encode(image: &RgbaImage) -> R<Vec<u8>> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .map_err(err)?;
+    Ok(buffer.into_inner())
+}
+pub fn crop(image: &RgbaImage, Rect(x, y, w, h): Rect) -> R<Vec<u8>> {
+    encode(&imageops::crop_imm(image, x, y, w, h).to_image())
+}
+pub fn replace_region(base: &mut RgbaImage, render: &[u8], Rect(x, y, w, h): Rect) -> R<()> {
+    let img = image::load_from_memory(render).map_err(err)?.to_rgba8();
+    let resized = imageops::resize(&img, w, h, imageops::FilterType::Lanczos3);
+    imageops::replace(base, &resized, x as i64, y as i64);
+    Ok(())
+}
 pub fn prepare(
     b: &Book,
     i: usize,
@@ -247,7 +289,7 @@ pub fn prepare(
     let original = b.read(name)?;
     let base = image::load_from_memory(&original).map_err(err)?.to_rgba8();
     let mut refs = vec![original];
-    let panels = sections(&base);
+    let panels = stored_sections(&b.data, name, &base);
     let mut areas = Vec::new();
     if !ids.is_empty() {
         if panels.len() < 2 {
@@ -393,6 +435,15 @@ mod tests {
                 (x >= 62 && y < 78) || (x < 58 && y >= 82)
             );
         }
+        let mut base = img.clone();
+        let tile = RgbaImage::from_pixel(20, 30, image::Rgba([1, 2, 3, 255]));
+        replace_region(&mut base, &save(&tile), Rect(62, 0, 58, 78)).unwrap();
+        for (x, y, p) in img.enumerate_pixels() {
+            assert_eq!(p != base.get_pixel(x, y), x >= 62 && y < 78);
+        }
+        let geometry = sections(&img);
+        remember_sections(&mut b.data, &name, &geometry);
+        assert_eq!(stored_sections(&b.data, &name, &base), geometry);
         let mut d = json!({"name":name,"index":0,"updated":b.data["updated"],"op":"remove_page"});
         assert!(change(&mut b, &d).is_err());
         d["confirmed"] = json!(true);
